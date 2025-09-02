@@ -1,16 +1,22 @@
-import { View, Text, Pressable, SafeAreaView, ScrollView } from "react-native";
-import { Audio } from "expo-av";
-import { useEffect, useRef, useState } from "react";
 import { styles } from "@/style/indexStyles";
+import {
+  createAudioPlayer,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+  useAudioRecorderState,
+} from "expo-audio";
+import { useEffect, useRef, useState } from "react";
+import { Pressable, SafeAreaView, ScrollView, Text, View } from "react-native";
 
 export default function HomeScreen() {
-  const [recording, setRecording] = useState<Audio.Recording | null>(null);
   const [recordings, setRecordings] = useState<
     Array<{
-      sound: Audio.Sound;
+      sound: any;
       duration: string;
       file: string | null;
       durationMs: number;
+      uri: string;
     }>
   >([]);
   const [elapsedMs, setElapsedMs] = useState(0);
@@ -19,6 +25,35 @@ export default function HomeScreen() {
   const [playbackDuration, setPlaybackDuration] = useState(0);
   const timerRef = useRef<any>(null);
   const playbackTimerRef = useRef<any>(null);
+
+  // Create recorder with default options
+  const recorder = useAudioRecorder({
+    extension: ".m4a",
+    sampleRate: 44100,
+    numberOfChannels: 2,
+    bitRate: 128000,
+    android: {
+      extension: ".m4a",
+      outputFormat: "mpeg4",
+      audioEncoder: "aac",
+    },
+    ios: {
+      extension: ".m4a",
+      outputFormat: "mpeg4aac",
+      audioQuality: 0x60, // HIGH quality
+      sampleRate: 44100,
+      linearPCMBitDepth: 16,
+      linearPCMIsBigEndian: false,
+      linearPCMIsFloat: false,
+    },
+    web: {
+      mimeType: "audio/webm;codecs=opus",
+      bitsPerSecond: 128000,
+    },
+  });
+
+  // Get recorder state
+  const recorderState = useAudioRecorderState(recorder);
 
   function formatTime(milliseconds: number) {
     const totalSeconds = Math.floor(milliseconds / 1000);
@@ -36,16 +71,17 @@ export default function HomeScreen() {
 
   async function startRecording() {
     try {
-      const perm = await Audio.requestPermissionsAsync();
+      // Request permissions first
+      const perm = await requestRecordingPermissionsAsync();
       if (perm.status === "granted") {
-        await Audio.setAudioModeAsync({
-          allowsRecordingIOS: true,
-          playsInSilentModeIOS: true,
+        // Set audio mode for recording
+        await setAudioModeAsync({
+          allowsRecording: true,
+          playsInSilentMode: true,
         });
-        const { recording: newRecording } = await Audio.Recording.createAsync(
-          Audio.RecordingOptionsPresets.HIGH_QUALITY
-        );
-        setRecording(newRecording);
+
+        await recorder.prepareToRecordAsync();
+        recorder.record();
 
         // start timer
         const startedAt = Date.now();
@@ -55,43 +91,44 @@ export default function HomeScreen() {
           setElapsedMs(Date.now() - startedAt);
         }, 250);
       }
-    } catch (err) {}
+    } catch (err) {
+      console.error("Error starting recording:", err);
+    }
   }
 
   async function stopRecording() {
-    const currentRecording = recording;
-    if (!currentRecording) return;
+    try {
+      // stop timer
+      if (timerRef.current) {
+        clearInterval(timerRef.current);
+        timerRef.current = null;
+      }
 
-    // stop timer
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
+      await recorder.stop();
+      const status = recorder.getStatus();
+
+      if (status.url) {
+        // Create a new audio player for the recorded file using createAudioPlayer
+        const player = createAudioPlayer(status.url, 100);
+
+        const duration = getDurationFormatted(status.durationMillis || 0);
+
+        setRecordings([
+          ...recordings,
+          {
+            sound: player,
+            duration,
+            file: status.url,
+            durationMs: status.durationMillis || 0,
+            uri: status.url,
+          },
+        ]);
+      }
+
+      setElapsedMs(0);
+    } catch (err) {
+      console.error("Error stopping recording:", err);
     }
-    setRecording(null);
-
-    await currentRecording.stopAndUnloadAsync();
-    const { sound, status } =
-      await currentRecording.createNewLoadedSoundAsync();
-    const duration =
-      "durationMillis" in status &&
-      typeof (status as any).durationMillis === "number"
-        ? getDurationFormatted((status as any).durationMillis)
-        : getDurationFormatted(0);
-
-    setRecordings([
-      ...recordings,
-      {
-        sound,
-        duration,
-        file: currentRecording.getURI(),
-        durationMs:
-          "durationMillis" in status &&
-          typeof (status as any).durationMillis === "number"
-            ? (status as any).durationMillis
-            : 0,
-      },
-    ]);
-    setElapsedMs(0);
   }
 
   const clearRecording = () => {
@@ -101,11 +138,11 @@ export default function HomeScreen() {
     setPlaybackDuration(0);
   };
 
-  const playSound = async (sound: Audio.Sound, index: number) => {
+  const playSound = async (sound: any, index: number) => {
     if (playingIndex !== null) {
       // Stop the currently playing sound
       const currentSound = recordings[playingIndex].sound;
-      await currentSound.stopAsync();
+      currentSound.pause();
       setPlayingIndex(null);
       setPlaybackPosition(0);
       setPlaybackDuration(0);
@@ -117,7 +154,7 @@ export default function HomeScreen() {
 
     if (playingIndex === index) {
       // If clicking the same recording, stop it
-      await sound.stopAsync();
+      sound.pause();
       setPlayingIndex(null);
       setPlaybackPosition(0);
       setPlaybackDuration(0);
@@ -133,31 +170,25 @@ export default function HomeScreen() {
     setPlaybackPosition(0);
 
     try {
-      const status = await sound.getStatusAsync();
-      if (
-        "durationMillis" in status &&
-        typeof status.durationMillis === "number"
-      ) {
-        setPlaybackDuration(status.durationMillis);
+      const status = sound.currentStatus;
+      if (status.duration) {
+        setPlaybackDuration(status.duration * 1000); // Convert to milliseconds
       }
 
-      await sound.playAsync();
+      sound.play();
 
       // Start playback timer
       if (playbackTimerRef.current) clearInterval(playbackTimerRef.current);
       playbackTimerRef.current = setInterval(async () => {
-        const currentStatus = await sound.getStatusAsync();
-        if (
-          "positionMillis" in currentStatus &&
-          typeof currentStatus.positionMillis === "number"
-        ) {
-          setPlaybackPosition(currentStatus.positionMillis);
+        const currentStatus = sound.currentStatus;
+        if (currentStatus.currentTime) {
+          setPlaybackPosition(currentStatus.currentTime * 1000); // Convert to milliseconds
         }
       }, 100);
 
       // Set up playback finished listener
-      sound.setOnPlaybackStatusUpdate((status) => {
-        if (status.isLoaded && status.didJustFinish) {
+      sound.addListener("playbackStatusUpdate", (status: any) => {
+        if (status.didJustFinish) {
           setPlayingIndex(null);
           setPlaybackPosition(0);
           setPlaybackDuration(0);
@@ -175,7 +206,7 @@ export default function HomeScreen() {
   const seekToPosition = async (position: number) => {
     if (playingIndex !== null) {
       const sound = recordings[playingIndex].sound;
-      await sound.setPositionAsync(position);
+      await sound.seekTo(position / 1000); // Convert from milliseconds to seconds
       setPlaybackPosition(position);
     }
   };
@@ -197,7 +228,7 @@ export default function HomeScreen() {
         <Text style={styles.title}>Audio Recorder</Text>
 
         <View style={styles.timer}>
-          {recording ? (
+          {recorderState.isRecording ? (
             <Text style={styles.timer}>{formatTime(elapsedMs)}</Text>
           ) : (
             <Text style={styles.timer}>00:00</Text>
@@ -205,10 +236,13 @@ export default function HomeScreen() {
         </View>
 
         <Pressable
-          style={[styles.recordButton, recording && styles.recordButtonActive]}
-          onPress={recording ? stopRecording : startRecording}
+          style={[
+            styles.recordButton,
+            recorderState.isRecording && styles.recordButtonActive,
+          ]}
+          onPress={recorderState.isRecording ? stopRecording : startRecording}
         >
-          {recording ? (
+          {recorderState.isRecording ? (
             <View style={styles.stopIcon} />
           ) : (
             <View style={styles.recDot} />
