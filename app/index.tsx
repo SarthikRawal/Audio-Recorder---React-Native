@@ -23,6 +23,7 @@ export default function HomeScreen() {
   const [playingIndex, setPlayingIndex] = useState<number | null>(null);
   const [playbackPosition, setPlaybackPosition] = useState(0);
   const [playbackDuration, setPlaybackDuration] = useState(0);
+  const [pausedIndex, setPausedIndex] = useState<number | null>(null);
   const timerRef = useRef<any>(null);
   const playbackTimerRef = useRef<any>(null);
 
@@ -111,18 +112,42 @@ export default function HomeScreen() {
         // Create a new audio player for the recorded file using createAudioPlayer
         const player = createAudioPlayer(status.url, 100);
 
-        const duration = getDurationFormatted(status.durationMillis || 0);
+        // Use the elapsed time from recording as the duration since it's more reliable
+        const actualDurationMs = elapsedMs || status.durationMillis || 0;
+        const duration = getDurationFormatted(actualDurationMs);
 
-        setRecordings([
-          ...recordings,
-          {
-            sound: player,
-            duration,
-            file: status.url,
-            durationMs: status.durationMillis || 0,
-            uri: status.url,
-          },
-        ]);
+        const newRecording = {
+          sound: player,
+          duration,
+          file: status.url,
+          durationMs: actualDurationMs,
+          uri: status.url,
+        };
+
+        setRecordings([...recordings, newRecording]);
+
+        // If duration is still 0, try to get it from the player after a short delay
+        if (actualDurationMs === 0) {
+          setTimeout(() => {
+            const playerStatus = player.currentStatus;
+            if (playerStatus.duration && playerStatus.duration > 0) {
+              const correctDurationMs = playerStatus.duration * 1000;
+              const correctDuration = getDurationFormatted(correctDurationMs);
+
+              setRecordings((prevRecordings) =>
+                prevRecordings.map((rec) =>
+                  rec.uri === status.url
+                    ? {
+                        ...rec,
+                        duration: correctDuration,
+                        durationMs: correctDurationMs,
+                      }
+                    : rec
+                )
+              );
+            }
+          }, 100);
+        }
       }
 
       setElapsedMs(0);
@@ -134,16 +159,18 @@ export default function HomeScreen() {
   const clearRecording = () => {
     setRecordings([]);
     setPlayingIndex(null);
+    setPausedIndex(null);
     setPlaybackPosition(0);
     setPlaybackDuration(0);
   };
 
   const playSound = async (sound: any, index: number) => {
-    if (playingIndex !== null) {
-      // Stop the currently playing sound
+    // If there's a different recording playing, stop it first
+    if (playingIndex !== null && playingIndex !== index) {
       const currentSound = recordings[playingIndex].sound;
       currentSound.pause();
       setPlayingIndex(null);
+      setPausedIndex(null);
       setPlaybackPosition(0);
       setPlaybackDuration(0);
       if (playbackTimerRef.current) {
@@ -152,12 +179,11 @@ export default function HomeScreen() {
       }
     }
 
+    // If this recording is currently playing, pause it
     if (playingIndex === index) {
-      // If clicking the same recording, stop it
       sound.pause();
       setPlayingIndex(null);
-      setPlaybackPosition(0);
-      setPlaybackDuration(0);
+      setPausedIndex(index);
       if (playbackTimerRef.current) {
         clearInterval(playbackTimerRef.current);
         playbackTimerRef.current = null;
@@ -165,8 +191,26 @@ export default function HomeScreen() {
       return;
     }
 
-    // Start playing the new sound
+    // If this recording is paused, resume it
+    if (pausedIndex === index) {
+      setPlayingIndex(index);
+      setPausedIndex(null);
+      sound.play();
+
+      // Resume playback timer
+      if (playbackTimerRef.current) clearInterval(playbackTimerRef.current);
+      playbackTimerRef.current = setInterval(async () => {
+        const currentStatus = sound.currentStatus;
+        if (currentStatus.currentTime) {
+          setPlaybackPosition(currentStatus.currentTime * 1000); // Convert to milliseconds
+        }
+      }, 100);
+      return;
+    }
+
+    // Start playing the new sound from beginning
     setPlayingIndex(index);
+    setPausedIndex(null);
     setPlaybackPosition(0);
 
     try {
@@ -190,6 +234,7 @@ export default function HomeScreen() {
       sound.addListener("playbackStatusUpdate", (status: any) => {
         if (status.didJustFinish) {
           setPlayingIndex(null);
+          setPausedIndex(null);
           setPlaybackPosition(0);
           setPlaybackDuration(0);
           if (playbackTimerRef.current) {
@@ -259,27 +304,25 @@ export default function HomeScreen() {
             </View>
 
             {recordings.map((recording, index) => (
-              <Pressable
-                key={index}
-                style={styles.card}
-                onPress={() => playSound(recording.sound, index)}
-              >
-                <View style={styles.cardLeft}>
-                  {playingIndex === index ? (
-                    <View style={styles.pauseIcon}>
-                      <View style={styles.pauseBar} />
-                      <View style={styles.pauseBar} />
-                    </View>
-                  ) : (
-                    <View style={styles.playTriangle} />
-                  )}
-                </View>
+              <View key={index} style={styles.card}>
+                <Pressable onPress={() => playSound(recording.sound, index)}>
+                  <View style={styles.cardLeft}>
+                    {playingIndex === index ? (
+                      <View style={styles.pauseIcon}>
+                        <View style={styles.pauseBar} />
+                        <View style={styles.pauseBar} />
+                      </View>
+                    ) : (
+                      <View style={styles.playTriangle} />
+                    )}
+                  </View>
+                </Pressable>
                 <View style={styles.cardBody}>
                   <View style={styles.cardInfo}>
                     <Text style={styles.cardTitle}>Recording {index + 1}</Text>
                     <Text style={styles.cardMeta}>{recording.duration}</Text>
                   </View>
-                  {playingIndex === index && (
+                  {(playingIndex === index || pausedIndex === index) && (
                     <View style={styles.progressContainer}>
                       <View style={styles.progressTrack}>
                         <View
@@ -294,7 +337,7 @@ export default function HomeScreen() {
                     </View>
                   )}
                 </View>
-              </Pressable>
+              </View>
             ))}
           </View>
         )}
